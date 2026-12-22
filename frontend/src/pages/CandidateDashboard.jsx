@@ -495,33 +495,36 @@ function CandidateDashboard() {
         </div>
 
         {/* RESUME UPLOAD RESULT */}
-        {result && (
-          <div className="upload-result">
+       
+          {result && (
+            <div className="upload-result">
+              <h3>Resume Uploaded Successfully!</h3>
 
-            <h3>Resume Uploaded Successfully!</h3>
+              <p>
+                <strong>Filename:</strong>{" "}
+                {result.resume?.original_filename || "Resume uploaded"}
+              </p>
 
-            <p>
-              <strong>Filename:</strong>{" "}
-              {result.resume.original_filename}
-            </p>
+              <p>
+                <strong>Detected Skills:</strong>{" "}
+                {result.detected_skills?.length
+                  ? result.detected_skills.join(", ")
+                  : "None detected"}
+              </p>
 
-            <p>
-              <strong>Detected Skills:</strong>{" "}
-              {result.detected_skills?.join(", ") || "None detected"}
-            </p>
+              <p>
+                <strong>Processing Method:</strong> Summary-based embedding
+              </p>
 
-            <p>
-              <strong>Total Chunks:</strong>{" "}
-              {result.chunk_details.total_chunks}
-            </p>
+              <p>
+                <strong>Embedding Dimensions:</strong>{" "}
+                {result.summary_details?.embedding_dimensions ??
+                  "Not available"}
+              </p>
+            </div>
+          )}
 
-            <p>
-              <strong>Embedding Dimensions:</strong>{" "}
-              {result.chunk_details.embedding_dimensions}
-            </p>
-
-          </div>
-        )}
+        
 
       </main>
     </div>

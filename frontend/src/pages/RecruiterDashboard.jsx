@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../services/api";
 import Navbar from "../components/Navbar";
@@ -8,18 +8,36 @@ import "../index.css";
 function RecruiterDashboard() {
   const navigate = useNavigate();
 
-  // Search states
   const [searchQuery, setSearchQuery] = useState("");
   const [skills, setSkills] = useState("");
   const [minExperience, setMinExperience] = useState("");
   const [location, setLocation] = useState("");
 
-  // Result states
+  // Recruiter-defined result limit
+  const [resultLimit, setResultLimit] = useState(10);
+
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+
   const [expandedCandidate, setExpandedCandidate] = useState(null);
+  const [downloadingResume, setDownloadingResume] = useState(null);
+
+  // Resume preview states
+  const [previewUrls, setPreviewUrls] = useState({});
+  const [previewLoading, setPreviewLoading] = useState(null);
+  const [expandedPreview, setExpandedPreview] = useState(null);
+
+  const previewUrlsRef = useRef({});
+
+  useEffect(() => {
+    return () => {
+      Object.values(previewUrlsRef.current).forEach((url) => {
+        URL.revokeObjectURL(url);
+      });
+    };
+  }, []);
 
   // Search candidates
   const handleSearch = async (e) => {
@@ -31,8 +49,18 @@ function RecruiterDashboard() {
     }
 
     if (
+      !Number.isInteger(Number(resultLimit)) ||
+      Number(resultLimit) < 1 ||
+      resultLimit === ""
+    ) {
+      setError("Please enter a valid number of resumes.");
+      return;
+    }
+
+    if (
       minExperience !== "" &&
-      (Number(minExperience) < 0 || Number(minExperience) > 50)
+      (Number(minExperience) < 0 ||
+        Number(minExperience) > 50)
     ) {
       setError("Experience must be between 0 and 50 years.");
       return;
@@ -44,6 +72,7 @@ function RecruiterDashboard() {
       setMessage("");
       setResults([]);
       setExpandedCandidate(null);
+      setExpandedPreview(null);
 
       const response = await api.post("/search/resumes", {
         query: searchQuery.trim(),
@@ -57,15 +86,26 @@ function RecruiterDashboard() {
           minExperience === "" ? null : Number(minExperience),
 
         location: location.trim() || null,
+
+        limit: Number(resultLimit),
       });
 
-      setResults(response.data.results || []);
+      const candidates = response.data.results || [];
 
-      setMessage(
-        response.data.total_candidates
-          ? `${response.data.total_candidates} matching candidate(s) found.`
-          : "No matching candidates found."
-      );
+      setResults(candidates);
+
+      if (candidates.length > 0) {
+        const aiMessage =
+          Number(resultLimit) <= 50
+            ? "AI explanations included."
+            : "AI explanations skipped for large search.";
+
+        setMessage(
+          `${candidates.length} matching candidate(s) found. ${aiMessage}`
+        );
+      } else {
+        setMessage("No matching candidates found.");
+      }
     } catch (err) {
       setError(
         err.response?.data?.detail ||
@@ -80,6 +120,9 @@ function RecruiterDashboard() {
   // Download resume
   const handleDownload = async (resumeId) => {
     try {
+      setError("");
+      setDownloadingResume(resumeId);
+
       const response = await api.get(
         `/resumes/${resumeId}/download`,
         {
@@ -87,21 +130,86 @@ function RecruiterDashboard() {
         }
       );
 
-      const url = window.URL.createObjectURL(
-        new Blob([response.data])
-      );
+      const blob = response.data;
+
+      if (blob.type.includes("application/json")) {
+        const errorText = await blob.text();
+        const errorData = JSON.parse(errorText);
+
+        throw new Error(
+          errorData.detail || "Resume file is unavailable."
+        );
+      }
+
+      const url = window.URL.createObjectURL(blob);
 
       const link = document.createElement("a");
       link.href = url;
-      link.download = `resume_${resumeId}.pdf`;
+      link.download = `resume_${resumeId}`;
 
       document.body.appendChild(link);
       link.click();
       link.remove();
 
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => {
+        window.URL.revokeObjectURL(url);
+      }, 1000);
     } catch (err) {
-      setError("Unable to download resume.");
+      setError(
+        err.message || "Unable to download resume."
+      );
+    } finally {
+      setDownloadingResume(null);
+    }
+  };
+
+  // Preview resume
+  const handlePreview = async (resumeId) => {
+    if (previewUrls[resumeId]) {
+      setExpandedPreview(
+        expandedPreview === resumeId ? null : resumeId
+      );
+      return;
+    }
+
+    try {
+      setError("");
+      setPreviewLoading(resumeId);
+
+      const response = await api.get(
+        `/resumes/${resumeId}/preview`,
+        {
+          responseType: "blob",
+        }
+      );
+
+      const blob = response.data;
+
+      if (blob.type.includes("application/json")) {
+        const errorText = await blob.text();
+        const errorData = JSON.parse(errorText);
+
+        throw new Error(
+          errorData.detail || "Unable to preview resume."
+        );
+      }
+
+      const url = URL.createObjectURL(blob);
+
+      previewUrlsRef.current[resumeId] = url;
+
+      setPreviewUrls((prev) => ({
+        ...prev,
+        [resumeId]: url,
+      }));
+
+      setExpandedPreview(resumeId);
+    } catch (err) {
+      setError(
+        err.message || "Unable to preview this resume."
+      );
+    } finally {
+      setPreviewLoading(null);
     }
   };
 
@@ -112,28 +220,31 @@ function RecruiterDashboard() {
     navigate("/login");
   };
 
-  // Match label
-  const getMatchLabel = (score) => {
-    if (score >= 80) return "Highly Relevant";
-    if (score >= 60) return "Good Match";
-    if (score >= 40) return "Moderate Match";
-    return "Relevant";
-  };
-
-  // Show / hide AI analysis
+  // Toggle AI analysis
   const toggleAnalysis = (resumeId) => {
     setExpandedCandidate(
       expandedCandidate === resumeId ? null : resumeId
     );
   };
 
+  // Calculate normalized RRF scores
+  const maxRrfScore =
+    results.length > 0
+      ? Math.max(
+          ...results.map(
+            (candidate) => Number(candidate.rrf_score) || 0
+          )
+        )
+      : 0;
+
+  // AI explanations are available only for requests <= 50
+  const showAIAnalysis = Number(resultLimit) <= 50;
+
   return (
     <div className="recruiter-dashboard">
       <Navbar />
 
       <div className="recruiter-container">
-
-        {/* Dashboard Header */}
         <div className="recruiter-header">
           <div>
             <p className="dashboard-label">
@@ -156,7 +267,6 @@ function RecruiterDashboard() {
           </button>
         </div>
 
-        {/* Search Section */}
         <div className="search-card">
           <h2>Search Resumes</h2>
 
@@ -169,7 +279,6 @@ function RecruiterDashboard() {
             onSubmit={handleSearch}
             className="resume-search-form"
           >
-            {/* Main Search */}
             <input
               type="text"
               placeholder="Example: Backend Developer, Python Developer"
@@ -177,9 +286,7 @@ function RecruiterDashboard() {
               onChange={(e) => setSearchQuery(e.target.value)}
             />
 
-            {/* Search Filters */}
             <div className="search-filters">
-
               <div className="filter-group">
                 <label>Required Skills</label>
 
@@ -218,12 +325,30 @@ function RecruiterDashboard() {
                   type="text"
                   placeholder="Example: Hyderabad"
                   value={location}
-                  onChange={(e) =>
-                    setLocation(e.target.value)
-                  }
+                  onChange={(e) => setLocation(e.target.value)}
                 />
               </div>
 
+              {/* Recruiter-defined result limit */}
+              <div className="filter-group">
+                <label>Number of Resumes</label>
+
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="Example: 500"
+                  value={resultLimit}
+                  onChange={(e) =>
+                    setResultLimit(e.target.value)
+                  }
+                />
+
+                <small>
+                  Enter the number of candidates you want.
+                  AI explanations are generated only for 50 or fewer.
+                </small>
+              </div>
             </div>
 
             <button type="submit" disabled={loading}>
@@ -240,9 +365,10 @@ function RecruiterDashboard() {
           )}
         </div>
 
-        {/* Candidate Results */}
         <div className="results-section">
-          <h2>Matching Candidates</h2>
+          <h2>
+            Matching Candidates ({results.length})
+          </h2>
 
           {loading && (
             <p>Searching for matching candidates...</p>
@@ -260,21 +386,24 @@ function RecruiterDashboard() {
           )}
 
           <div className="candidate-results">
-
             {results.map((candidate, index) => {
-              const score = Number(candidate.similarity_score);
-              const hasScore = Number.isFinite(score);
+              const rrfScore =
+                Number(candidate.rrf_score) || 0;
+
+              const matchPercentage =
+                maxRrfScore > 0
+                  ? (rrfScore / maxRrfScore) * 100
+                  : 0;
 
               return (
                 <div
                   className="candidate-card"
                   key={
                     candidate.resume_id ||
-                    candidate.id ||
+                    candidate.candidate_id ||
                     index
                   }
                 >
-                  {/* Candidate Header */}
                   <div className="candidate-card-header">
                     <div>
                       <h3>
@@ -291,20 +420,15 @@ function RecruiterDashboard() {
 
                     <div className="match-info">
                       <span className="match-score">
-                        {hasScore
-                          ? `${score.toFixed(1)}%`
-                          : "N/A"}
+                        {matchPercentage.toFixed(1)}%
                       </span>
 
                       <span className="match-label">
-                        {hasScore
-                          ? getMatchLabel(score)
-                          : "Score unavailable"}
+                        Overall Match Score
                       </span>
                     </div>
                   </div>
 
-                  {/* Candidate Details */}
                   <div className="candidate-details">
                     <p>
                       <strong>Location:</strong>{" "}
@@ -321,18 +445,44 @@ function RecruiterDashboard() {
                     </p>
 
                     <p>
-                      <strong>Matched Section:</strong>{" "}
-                      {candidate.section_name || "Resume"}
+                      <strong>Skills:</strong>{" "}
+                      {candidate.skills?.length
+                        ? candidate.skills.join(", ")
+                        : "Not available"}
                     </p>
+                  </div>
 
-                    <p>
-                      <strong>Relevant Content:</strong>
-                    </p>
+                  {/* Resume Preview */}
+                  <div className="resume-preview-section">
+                    <h3>Resume Preview</h3>
 
-                    <p className="chunk-text">
-                      {candidate.chunk_text ||
-                        "No preview available."}
-                    </p>
+                    <button
+                      className="preview-btn"
+                      onClick={() =>
+                        handlePreview(candidate.resume_id)
+                      }
+                      disabled={
+                        !candidate.resume_id ||
+                        previewLoading === candidate.resume_id
+                      }
+                    >
+                      {previewLoading === candidate.resume_id
+                        ? "Loading Preview..."
+                        : expandedPreview === candidate.resume_id
+                        ? "Hide Resume"
+                        : "View Resume"}
+                    </button>
+
+                    {expandedPreview === candidate.resume_id &&
+                      previewUrls[candidate.resume_id] && (
+                        <div className="resume-preview-container">
+                          <iframe
+                            src={previewUrls[candidate.resume_id]}
+                            title={`Resume Preview ${candidate.resume_id}`}
+                            className="resume-preview-frame"
+                          />
+                        </div>
+                      )}
                   </div>
 
                   {/* Download Resume */}
@@ -341,49 +491,51 @@ function RecruiterDashboard() {
                     onClick={() =>
                       handleDownload(candidate.resume_id)
                     }
-                    disabled={!candidate.resume_id}
-                  >
-                    Download Resume
-                  </button>
-
-                  {/* AI Analysis Button */}
-                  <button
-                    className="analysis-btn"
-                    onClick={() =>
-                      toggleAnalysis(candidate.resume_id)
+                    disabled={
+                      !candidate.resume_id ||
+                      downloadingResume === candidate.resume_id
                     }
                   >
-                    {expandedCandidate === candidate.resume_id
-                      ? "Hide AI Analysis"
-                      : "View AI Analysis"}
+                    {downloadingResume === candidate.resume_id
+                      ? "Downloading..."
+                      : "Download Resume"}
                   </button>
 
-                  {/* AI Analysis */}
-                  {expandedCandidate ===
-                    candidate.resume_id && (
-                    <div className="ai-analysis">
-                      <h3>AI Candidate Analysis</h3>
+                  {/* AI Analysis: only for requests <= 50 */}
+                  {showAIAnalysis && (
+                    <>
+                      <button
+                        className="analysis-btn"
+                        onClick={() =>
+                          toggleAnalysis(candidate.resume_id)
+                        }
+                      >
+                        {expandedCandidate === candidate.resume_id
+                          ? "Hide AI Analysis"
+                          : "View AI Analysis"}
+                      </button>
 
-                      {candidate.ai_explanation ? (
-                        <p>
-                          {candidate.ai_explanation}
-                        </p>
-                      ) : (
-                        <p>
-                          AI analysis is not available for
-                          this candidate.
-                        </p>
+                      {expandedCandidate === candidate.resume_id && (
+                        <div className="ai-analysis">
+                          <h3>AI Candidate Analysis</h3>
+
+                          {candidate.ai_explanation ? (
+                            <p>{candidate.ai_explanation}</p>
+                          ) : (
+                            <p>
+                              AI analysis is not available for
+                              this candidate.
+                            </p>
+                          )}
+                        </div>
                       )}
-                    </div>
+                    </>
                   )}
-
                 </div>
               );
             })}
-
           </div>
         </div>
-
       </div>
     </div>
   );

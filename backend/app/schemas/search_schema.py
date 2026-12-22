@@ -16,4 +16,5 @@ class ResumeSearchRequest(BaseModel):
         default=None, max_length=150
     )
 
+    limit: int = Field(default=10, ge=1)
     

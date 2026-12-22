@@ -1,6 +1,7 @@
 import os
 from dotenv import load_dotenv
 from google import genai
+# from app.services.gemini_service import generate_response
 
 load_dotenv()
 
