@@ -21,7 +21,6 @@ function RecruiterDashboard() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  const [expandedCandidate, setExpandedCandidate] = useState(null);
   const [downloadingResume, setDownloadingResume] = useState(null);
 
   // Resume preview states
@@ -71,7 +70,6 @@ function RecruiterDashboard() {
       setError("");
       setMessage("");
       setResults([]);
-      setExpandedCandidate(null);
       setExpandedPreview(null);
 
       const response = await api.post("/search/resumes", {
@@ -95,13 +93,8 @@ function RecruiterDashboard() {
       setResults(candidates);
 
       if (candidates.length > 0) {
-        const aiMessage =
-          Number(resultLimit) <= 50
-            ? "AI explanations included."
-            : "AI explanations skipped for large search.";
-
         setMessage(
-          `${candidates.length} matching candidate(s) found. ${aiMessage}`
+          `${candidates.length} matching candidate(s) found.`
         );
       } else {
         setMessage("No matching candidates found.");
@@ -220,13 +213,6 @@ function RecruiterDashboard() {
     navigate("/login");
   };
 
-  // Toggle AI analysis
-  const toggleAnalysis = (resumeId) => {
-    setExpandedCandidate(
-      expandedCandidate === resumeId ? null : resumeId
-    );
-  };
-
   // Calculate normalized RRF scores
   const maxRrfScore =
     results.length > 0
@@ -236,9 +222,6 @@ function RecruiterDashboard() {
           )
         )
       : 0;
-
-  // AI explanations are available only for requests <= 50
-  const showAIAnalysis = Number(resultLimit) <= 50;
 
   return (
     <div className="recruiter-dashboard">
@@ -346,7 +329,6 @@ function RecruiterDashboard() {
 
                 <small>
                   Enter the number of candidates you want.
-                  AI explanations are generated only for 50 or fewer.
                 </small>
               </div>
             </div>
@@ -500,37 +482,6 @@ function RecruiterDashboard() {
                       ? "Downloading..."
                       : "Download Resume"}
                   </button>
-
-                  {/* AI Analysis: only for requests <= 50 */}
-                  {showAIAnalysis && (
-                    <>
-                      <button
-                        className="analysis-btn"
-                        onClick={() =>
-                          toggleAnalysis(candidate.resume_id)
-                        }
-                      >
-                        {expandedCandidate === candidate.resume_id
-                          ? "Hide AI Analysis"
-                          : "View AI Analysis"}
-                      </button>
-
-                      {expandedCandidate === candidate.resume_id && (
-                        <div className="ai-analysis">
-                          <h3>AI Candidate Analysis</h3>
-
-                          {candidate.ai_explanation ? (
-                            <p>{candidate.ai_explanation}</p>
-                          ) : (
-                            <p>
-                              AI analysis is not available for
-                              this candidate.
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  )}
                 </div>
               );
             })}

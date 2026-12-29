@@ -1,13 +1,8 @@
-
 from pgvector.psycopg import register_vector
-
 from app.database.connection import get_connection
 from app.services.embedding_service import generate_embedding
 
-
-# ==========================================
 # SEARCH CONFIGURATION
-# ==========================================
 
 SEMANTIC_CANDIDATE_LIMIT = 5000
 SEMANTIC_LIMIT = 200
@@ -38,10 +33,7 @@ def search_resumes(
     if not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ValueError("Limit must be between 1 and 100")
 
-    # ==========================================
     # 1. GENERATE QUERY EMBEDDING
-    # ==========================================
-
     query = query.strip()
 
     query_embedding = generate_embedding(query)
@@ -66,10 +58,7 @@ def search_resumes(
 
         with conn.cursor() as cur:
 
-            # ==========================================
             # 2. CONFIGURE HNSW
-            # ==========================================
-
             cur.execute(
                 f"SET LOCAL hnsw.ef_search = {HNSW_EF_SEARCH};"
             )
@@ -78,12 +67,8 @@ def search_resumes(
                 "SET LOCAL hnsw.iterative_scan = strict_order;"
             )
 
-            # ==========================================
             # 3. HYBRID SEARCH QUERY
-            # ==========================================
-
             sql_query = """
-
             WITH eligible_candidates AS NOT MATERIALIZED (
 
                 SELECT
@@ -98,51 +83,33 @@ def search_resumes(
                 LEFT JOIN candidate_profiles cp
                     ON cp.user_id = u.id
 
-                WHERE
-
-                    (
+                WHERE (
                         %s::NUMERIC IS NULL
                         OR cp.experience_years >= %s
                     )
-
                     AND
-
                     (
                         %s::TEXT IS NULL
                         OR cp.location ILIKE %s
                     )
-
                     AND
-
                     (
                         NOT EXISTS (
-
                             SELECT 1
-
                             FROM unnest(%s::TEXT[])
                                 AS required(skill_name)
-
                             WHERE NOT EXISTS (
-
                                 SELECT 1
-
                                 FROM candidate_skills cs
-
                                 WHERE
                                     cs.candidate_id = u.id
-
                                     AND LOWER(cs.skill_name)
                                         = required.skill_name
-
                             )
-
                         )
                     )
             ),
-
-            -- ==========================================
             -- 4. SEMANTIC CANDIDATE RETRIEVAL
-            -- ==========================================
 
             semantic_candidates AS MATERIALIZED (
 
@@ -152,17 +119,12 @@ def search_resumes(
                     r.summary_embedding <=> %s AS distance
 
                 FROM resumes r
-
                 WHERE r.summary_embedding IS NOT NULL
-
                 ORDER BY r.summary_embedding <=> %s
-
                 LIMIT %s
             ),
 
-            -- ==========================================
             -- 5. FILTER SEMANTIC CANDIDATES
-            -- ==========================================
 
             semantic_pool AS MATERIALIZED (
 
@@ -175,41 +137,29 @@ def search_resumes(
 
                 JOIN eligible_candidates ec
                     ON ec.candidate_id = sc.candidate_id
-
                 ORDER BY sc.distance ASC
-
                 LIMIT %s
             ),
-
             semantic_best AS (
-
                 SELECT DISTINCT ON (candidate_id)
                     resume_id,
                     candidate_id,
                     distance
-
                 FROM semantic_pool
-
                 ORDER BY candidate_id, distance
             ),
-
             semantic_ranked AS (
-
                 SELECT
                     resume_id,
                     candidate_id,
                     distance,
-
                     ROW_NUMBER() OVER (
                         ORDER BY distance ASC
                     ) AS semantic_rank
-
                 FROM semantic_best
             ),
 
-            -- ==========================================
             -- 6. KEYWORD SEARCH
-            -- ==========================================
 
             keyword_pool AS MATERIALIZED (
 
@@ -223,37 +173,27 @@ def search_resumes(
                     ) AS keyword_score
 
                 FROM resumes r
-
                 JOIN eligible_candidates ec
                     ON ec.candidate_id = r.candidate_id
-
                 WHERE r.summary_search_vector
                     @@ plainto_tsquery('english', %s)
-
                 ORDER BY keyword_score DESC
-
                 LIMIT %s
             ),
-
             keyword_best AS (
-
                 SELECT DISTINCT ON (candidate_id)
                     resume_id,
                     candidate_id,
                     keyword_score
-
                 FROM keyword_pool
-
                 ORDER BY candidate_id, keyword_score DESC
             ),
-
             keyword_ranked AS (
 
                 SELECT
                     resume_id,
                     candidate_id,
                     keyword_score,
-
                     ROW_NUMBER() OVER (
                         ORDER BY keyword_score DESC
                     ) AS keyword_rank
@@ -261,21 +201,17 @@ def search_resumes(
                 FROM keyword_best
             ),
 
-            -- ==========================================
             -- 7. RECIPROCAL RANK FUSION
-            -- ==========================================
 
             fused_results AS (
 
                 SELECT
-
                     COALESCE(
                         s.candidate_id,
                         k.candidate_id
                     ) AS candidate_id,
 
                     CASE
-
                         WHEN s.semantic_rank IS NULL
                             THEN k.resume_id
 
@@ -292,7 +228,6 @@ def search_resumes(
                     s.semantic_rank,
                     k.keyword_rank,
                     s.distance,
-
                     (
                         COALESCE(
                             1.0 / (60 + s.semantic_rank),
@@ -304,90 +239,62 @@ def search_resumes(
                             0
                         )
                     ) AS rrf_score
-
                 FROM semantic_ranked s
 
                 FULL OUTER JOIN keyword_ranked k
                     ON s.candidate_id = k.candidate_id
             )
 
-            -- ==========================================
             -- 8. FINAL CANDIDATE RESULTS
-            -- ==========================================
 
             SELECT
 
                 f.resume_id,
                 f.candidate_id,
-
                 ec.candidate_name,
                 ec.candidate_email,
                 ec.experience_years,
                 ec.location,
-
                 r.summary,
 
                 CASE
-
                     WHEN f.resume_id = s.resume_id
-
                     THEN ROUND(
                         ((1 - f.distance) * 100)::NUMERIC,
                         2
                     )
-
                     ELSE NULL
-
                 END AS similarity_score,
-
                 f.rrf_score,
                 f.semantic_rank,
                 f.keyword_rank,
-
                 COALESCE(
                     skill_data.skills,
                     ARRAY[]::TEXT[]
                 ) AS skills
-
             FROM fused_results f
-
             JOIN eligible_candidates ec
                 ON ec.candidate_id = f.candidate_id
-
             JOIN resumes r
                 ON r.id = f.resume_id
-
             LEFT JOIN semantic_ranked s
                 ON s.candidate_id = f.candidate_id
-
             LEFT JOIN LATERAL (
-
                 SELECT ARRAY_AGG(
                     DISTINCT cs.skill_name
                 ) AS skills
-
                 FROM candidate_skills cs
-
                 WHERE cs.candidate_id = f.candidate_id
-
             ) skill_data ON TRUE
-
             ORDER BY f.rrf_score DESC
-
             LIMIT %s;
-
             """
-
-            # ==========================================
             # 9. QUERY PARAMETERS
-            # ==========================================
-
             params = (
 
                 # Eligible candidate filters
                 min_experience,
                 min_experience,
-
                 location,
                 location_pattern,
 
@@ -411,10 +318,7 @@ def search_resumes(
                 limit
             )
 
-            # ==========================================
             # 10. VALIDATE PLACEHOLDERS
-            # ==========================================
-
             placeholder_count = sql_query.count("%s")
             parameter_count = len(params)
 
@@ -425,27 +329,20 @@ def search_resumes(
                     f"{parameter_count} parameters"
                 )
 
-            # ==========================================
             # 11. EXECUTE QUERY OR EXPLAIN
-            # ==========================================
-
             if DEBUG_EXPLAIN:
 
                 explain_query = (
                     "EXPLAIN (ANALYZE, BUFFERS, VERBOSE) "
                     + sql_query
                 )
-
                 cur.execute(explain_query, params)
-
                 plan_rows = cur.fetchall()
-
                 with open(
                     "hybrid_query_plan.txt",
                     "w",
                     encoding="utf-8"
                 ) as file:
-
                     for row in plan_rows:
                         file.write(row[0] + "\n")
 
@@ -453,64 +350,44 @@ def search_resumes(
                     "\nExecution plan saved to "
                     "hybrid_query_plan.txt"
                 )
-
                 return []
 
-            # ==========================================
             # 12. NORMAL SEARCH RESULTS
-            # ==========================================
-
             cur.execute(sql_query, params)
-
             rows = cur.fetchall()
-
             results = []
-
             for row in rows:
-
                 results.append({
 
                     "resume_id": row[0],
                     "candidate_id": row[1],
-
                     "candidate_name": row[2],
                     "candidate_email": row[3],
-
                     "experience_years": (
                         float(row[4])
                         if row[4] is not None
                         else None
                     ),
-
                     "location": row[5],
                     "summary": row[6],
-
                     "similarity_score": (
                         float(row[7])
                         if row[7] is not None
                         else None
                     ),
-
                     "rrf_score": float(row[8]),
-
                     "semantic_rank": (
                         int(row[9])
                         if row[9] is not None
                         else None
                     ),
-
                     "keyword_rank": (
                         int(row[10])
                         if row[10] is not None
                         else None
                     ),
-
                     "skills": row[11]
-
                 })
-
             return results
-
     finally:
-
         conn.close()
