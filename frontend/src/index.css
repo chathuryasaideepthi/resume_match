@@ -699,14 +699,16 @@ button {
   align-items: flex-start;
 }
 
-.candidate-card-header h3 {
-  color: #172554;
+.candidate-card-header > div:first-child {
+  flex: 1;
+  min-width: 0;
 }
 
+.candidate-card-header h3,
 .candidate-card-header p {
-  color: #64748b;
-  font-size: 13px;
-  margin-top: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Match score */
@@ -716,6 +718,7 @@ button {
   flex-direction: column;
   align-items: flex-end;
   gap: 5px;
+  flex-shrink: 0;
 }
 
 .match-score {

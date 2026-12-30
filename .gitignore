@@ -21,3 +21,6 @@ frontend/node_modules/
 
 # React build files
 frontend/dist/
+
+# Generated SQL execution plans
+backend/hybrid_query_plan.txt

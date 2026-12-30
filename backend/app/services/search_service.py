@@ -30,8 +30,8 @@ def search_resumes(
         return []
 
     # Validate requested result limit
-    if not isinstance(limit, int) or not 1 <= limit <= 100:
-        raise ValueError("Limit must be between 1 and 100")
+    if not isinstance(limit, int) or not 1 <= limit <= 500:
+        raise ValueError("Limit must be between 1 and 500")
 
     # 1. GENERATE QUERY EMBEDDING
     query = query.strip()
