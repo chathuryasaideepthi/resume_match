@@ -5,6 +5,8 @@ import api from "../services/api";
 import Navbar from "../components/Navbar";
 import "../index.css";
 
+const RRF_K = 60;
+
 function RecruiterDashboard() {
   const navigate = useNavigate();
 
@@ -13,17 +15,16 @@ function RecruiterDashboard() {
   const [minExperience, setMinExperience] = useState("");
   const [location, setLocation] = useState("");
 
-  // Recruiter-defined result limit
-  const [resultLimit, setResultLimit] = useState(10);
+  const [resultLimit, setResultLimit] = useState("10");
 
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [hasSearched, setHasSearched] = useState(false);
 
   const [downloadingResume, setDownloadingResume] = useState(null);
 
-  // Resume preview states
   const [previewUrls, setPreviewUrls] = useState({});
   const [previewLoading, setPreviewLoading] = useState(null);
   const [expandedPreview, setExpandedPreview] = useState(null);
@@ -38,21 +39,111 @@ function RecruiterDashboard() {
     };
   }, []);
 
-  // Search candidates
+  // Relevance score fallback for searches without selected skills.
+  // The backend's no-skills branch still returns the original RRF response.
+  const calculateRelevanceScore = (rrfScore) => {
+    const maximumRrfScore = 2 / (RRF_K + 1);
+
+    if (!rrfScore || rrfScore <= 0) {
+      return 0;
+    }
+
+    return Math.min(
+      100,
+      (rrfScore / maximumRrfScore) * 100
+    );
+  };
+
+  // Get the final score calculated by the backend.
+  // Use relevance score only when the backend does not return
+  // final_match_score (searches without selected skills).
+  const getFinalMatchScore = (candidate) => {
+    const backendScore = Number(candidate.final_match_score);
+
+    if (Number.isFinite(backendScore)) {
+      return backendScore;
+    }
+
+    return calculateRelevanceScore(
+      Number(candidate.rrf_score) || 0
+    );
+  };
+
+  // Search resumes
+  const searchCandidates = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      setMessage("");
+      setResults([]);
+      setHasSearched(false);
+
+      setExpandedPreview(null);
+
+      const selectedSkills = skills
+        .split(",")
+        .map((skill) => skill.trim())
+        .filter(Boolean);
+
+      const response = await api.post("/search/resumes", {
+        query: searchQuery.trim(),
+
+        skills: selectedSkills,
+
+        min_experience:
+          minExperience === "" ? null : Number(minExperience),
+
+        location: location.trim() || null,
+
+        // Backend retrieves and ranks only the requested number.
+        limit: Number(resultLimit),
+
+        offset: 0,
+      });
+
+      const candidates = response.data.results || [];
+
+      // Backend already returns results in final ranking order.
+      // Do not calculate scores, sort, or slice in the frontend.
+      setResults(candidates);
+      setHasSearched(true);
+
+      if (candidates.length > 0) {
+        setMessage(
+          `${candidates.length} resume(s) retrieved successfully.`
+        );
+      } else {
+        setMessage("No matching resumes found.");
+      }
+    } catch (err) {
+      setError(
+        err.response?.data?.detail ||
+          err.response?.data?.message ||
+          "Unable to search resumes. Please try again."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Start a new search
   const handleSearch = async (e) => {
     e.preventDefault();
 
     if (!searchQuery.trim()) {
-      setError("Please enter skills or job requirements.");
+      setError("Please enter job requirements.");
       return;
     }
 
     if (
+      resultLimit === "" ||
       !Number.isInteger(Number(resultLimit)) ||
       Number(resultLimit) < 1 ||
-      resultLimit === ""
+      Number(resultLimit) > 500
     ) {
-      setError("Please enter a valid number of resumes.");
+      setError(
+        "Enter a valid number of resumes between 1 and 500."
+      );
       return;
     }
 
@@ -65,49 +156,7 @@ function RecruiterDashboard() {
       return;
     }
 
-    try {
-      setLoading(true);
-      setError("");
-      setMessage("");
-      setResults([]);
-      setExpandedPreview(null);
-
-      const response = await api.post("/search/resumes", {
-        query: searchQuery.trim(),
-
-        skills: skills
-          .split(",")
-          .map((skill) => skill.trim())
-          .filter(Boolean),
-
-        min_experience:
-          minExperience === "" ? null : Number(minExperience),
-
-        location: location.trim() || null,
-
-        limit: Number(resultLimit),
-      });
-
-      const candidates = response.data.results || [];
-
-      setResults(candidates);
-
-      if (candidates.length > 0) {
-        setMessage(
-          `${candidates.length} matching candidate(s) found.`
-        );
-      } else {
-        setMessage("No matching candidates found.");
-      }
-    } catch (err) {
-      setError(
-        err.response?.data?.detail ||
-          err.response?.data?.message ||
-          "Unable to search resumes. Please try again."
-      );
-    } finally {
-      setLoading(false);
-    }
+    await searchCandidates();
   };
 
   // Download resume
@@ -213,16 +262,6 @@ function RecruiterDashboard() {
     navigate("/login");
   };
 
-  // Calculate normalized RRF scores
-  const maxRrfScore =
-    results.length > 0
-      ? Math.max(
-          ...results.map(
-            (candidate) => Number(candidate.rrf_score) || 0
-          )
-        )
-      : 0;
-
   return (
     <div className="recruiter-dashboard">
       <Navbar />
@@ -312,15 +351,15 @@ function RecruiterDashboard() {
                 />
               </div>
 
-              {/* Recruiter-defined result limit */}
               <div className="filter-group">
-                <label>Number of Resumes</label>
+                <label>Number of Resumes to Retrieve</label>
 
                 <input
                   type="number"
                   min="1"
+                  max="500"
                   step="1"
-                  placeholder="Example: 500"
+                  placeholder="Example: 25"
                   value={resultLimit}
                   onChange={(e) =>
                     setResultLimit(e.target.value)
@@ -328,7 +367,7 @@ function RecruiterDashboard() {
                 />
 
                 <small>
-                  Enter the number of candidates you want.
+                  Maximum 500 resumes.
                 </small>
               </div>
             </div>
@@ -349,42 +388,48 @@ function RecruiterDashboard() {
 
         <div className="results-section">
           <h2>
-            Matching Candidates ({results.length})
+            Retrieved Resumes ({results.length})
           </h2>
 
           {loading && (
-            <p>Searching for matching candidates...</p>
+            <p>Searching and ranking resumes...</p>
           )}
 
-          {results.length === 0 && !loading && (
+          {hasSearched &&
+            results.length === 0 &&
+            !loading && (
+              <div className="empty-results">
+                <h3>No matching resumes found</h3>
+
+                <p>
+                  Try changing your search requirements or filters.
+                </p>
+              </div>
+            )}
+
+          {!hasSearched && !loading && (
             <div className="empty-results">
               <h3>No search results yet</h3>
 
               <p>
                 Enter your requirements above to find matching
-                candidates.
+                resumes.
               </p>
             </div>
           )}
 
           <div className="candidate-results">
             {results.map((candidate, index) => {
-              const rrfScore =
-                Number(candidate.rrf_score) || 0;
+              const matchedSkills =
+                candidate.matched_skills || [];
 
-              const matchPercentage =
-                maxRrfScore > 0
-                  ? (rrfScore / maxRrfScore) * 100
-                  : 0;
+              const finalMatchScore =
+                getFinalMatchScore(candidate);
 
               return (
                 <div
                   className="candidate-card"
-                  key={
-                    candidate.resume_id ||
-                    candidate.candidate_id ||
-                    index
-                  }
+                  key={candidate.resume_id}
                 >
                   <div className="candidate-card-header">
                     <div>
@@ -402,14 +447,32 @@ function RecruiterDashboard() {
 
                     <div className="match-info">
                       <span className="match-score">
-                        {matchPercentage.toFixed(1)}%
+                        {finalMatchScore.toFixed(1)}%
                       </span>
 
                       <span className="match-label">
-                        Overall Match Score
+                        Final Match Score
                       </span>
                     </div>
                   </div>
+
+                  {/* Matched Skills */}
+                  {matchedSkills.length > 0 && (
+                    <div className="skill-match-section">
+                      <h4>Matched Skills</h4>
+
+                      <div className="matched-skills">
+                        {matchedSkills.map((skill) => (
+                          <span
+                            className="matched-skill"
+                            key={skill}
+                          >
+                            {skill}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="candidate-details">
                     <p>
@@ -427,7 +490,7 @@ function RecruiterDashboard() {
                     </p>
 
                     <p>
-                      <strong>Skills:</strong>{" "}
+                      <strong>All Skills:</strong>{" "}
                       {candidate.skills?.length
                         ? candidate.skills.join(", ")
                         : "Not available"}
